@@ -20,6 +20,7 @@ Do not remove this notice.
 """
 
 import logging
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Self
@@ -398,17 +399,23 @@ def run_eval_batch(
     instance_lookup = {inst["instance_id"]: inst for inst in all_instances}
 
     output_root = Path(output) if output else None
+    source_dirs = [Path(source) for source in sources]
+    output_name_counts = (
+        Counter(path.name for path in set(source_dirs)) if summarize_only and output_root else Counter()
+    )
 
     work_items: list[tuple[Path, Path, str]] = []
-    for source in sources:
-        source_dir = Path(source)
+    for source_dir in source_dirs:
         target_dir = output_root / source_dir.name if output_root else source_dir
         log.info("Running in run directory mode: %s -> %s", source_dir, target_dir)
-        instance_ids = [
-            d.name for d in sorted(source_dir.iterdir()) if d.is_dir() and (d / "submission.tar.gz").exists()
-        ]
-        instance_ids = [iid for iid in instance_ids if iid in instance_lookup]
-        for iid in instance_ids:
+        instance_ids = {d.name for d in source_dir.iterdir() if d.is_dir() and (d / "submission.tar.gz").exists()}
+        if (
+            summarize_only
+            and output_name_counts[source_dir.name] < 2
+            and (target_dir == source_dir or not instance_ids)
+        ):
+            instance_ids.update(iid for iid in instance_lookup if (target_dir / iid / f"{iid}.eval.json").is_file())
+        for iid in sorted(instance_ids & instance_lookup.keys()):
             work_items.append((source_dir, target_dir, iid))
 
     if not work_items:
