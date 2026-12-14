@@ -123,7 +123,7 @@ def info(
     """
     from rich.console import Console
 
-    from programbench.eval.eval import EvaluationResult
+    from programbench.eval.eval import EvaluationResult, TestResult
     from programbench.eval.eval_batch import BatchEvalSummary, InstanceEvalSummary
     from programbench.utils.load_data import (
         get_active_branches,
@@ -148,6 +148,37 @@ def info(
             ignored_tests = get_ignored_tests(inst)
             ignored_branches = {b for b in result.test_branches if b not in set(active)}
             result = result.for_branches(active).only_expected(get_expected_tests(inst)).without_ignored(ignored_tests)
+            branches_data = inst.get("branches") or {}
+            expected_active = [
+                (branch, name)
+                for branch in active
+                for name in (branches_data.get(branch) or {}).get("tests") or []
+                if f"{branch}/{name}" not in ignored_tests
+            ]
+            if result.error_code and expected_active:
+                result.test_results = [
+                    TestResult(
+                        name=name,
+                        branch=branch,
+                        status="not_run",
+                        extra={"error_code": result.error_code},
+                    )
+                    for branch, name in expected_active
+                ]
+            elif expected_active:
+                present = {t.full_name for t in result.test_results}
+                missing = [
+                    TestResult(
+                        name=name,
+                        branch=branch,
+                        status="not_run",
+                        extra={"error_code": "missing_from_eval_json"},
+                    )
+                    for branch, name in expected_active
+                    if f"{branch}/{name}" not in present
+                ]
+                if missing:
+                    result.test_results = [*result.test_results, *missing]
             if ignored_branches:
                 result.warnings = [w for w in result.warnings if not any(f"branch {b}" in w for b in ignored_branches)]
         summaries.append(InstanceEvalSummary.from_eval_result(iid, result))
