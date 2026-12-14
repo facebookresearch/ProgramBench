@@ -63,16 +63,32 @@ def test_results_map(eval_json: Path, instance: dict) -> dict[str, bool]:
     """Per-test pass/fail for one instance, after the same active-branch / ignored-test
     filtering as ``info``. Keyed by ``"<branch>/<test_name>"``, value ``True`` iff passed.
 
+    Missing active expected tests default to ``False`` (and all expected tests are
+    ``False`` when ``result.error_code`` is set) so partial or failed eval files cannot
+    collapse the scoring denominator.
+
     This is the raw material a score is computed from, so the leaderboard can later
     recompute scores while striking out specific tests (see the registry's ignore map).
     """
     result = EvaluationResult.model_validate_json(eval_json.read_text())
-    result = (
-        result.for_branches(get_active_branches(instance))
-        .only_expected(get_expected_tests(instance))
-        .without_ignored(get_ignored_tests(instance))
-    )
-    return {t.full_name: t.is_resolved for t in result.test_results}
+    active_branches = get_active_branches(instance)
+    ignored = get_ignored_tests(instance)
+    branches_data = instance.get("branches") or {}
+    expected_active = [
+        f"{branch}/{name}"
+        for branch in active_branches
+        for name in (branches_data.get(branch) or {}).get("tests") or []
+        if f"{branch}/{name}" not in ignored
+    ]
+    if result.error_code:
+        return {name: False for name in expected_active}
+    result = result.for_branches(active_branches).only_expected(get_expected_tests(instance)).without_ignored(ignored)
+    observed: dict[str, bool] = {}
+    for t in result.test_results:
+        observed[t.full_name] = observed.get(t.full_name, True) and t.is_resolved
+    if expected_active:
+        return {name: observed.get(name, False) for name in expected_active}
+    return observed
 
 
 def score_from_tests(tests: dict[str, bool], ignore: set[str] = frozenset()) -> float:

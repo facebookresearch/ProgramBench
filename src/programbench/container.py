@@ -34,6 +34,8 @@ class ContainerEnvironment:
         self.default_timeout = timeout
         self.cpus = cpus
         self._name = f"programbench-{uuid.uuid4().hex[:12]}"
+        self.container_id = ""
+        self._cleaned = False
         run_args = list(run_args or [])
         env_dict = {"PYTEST_XDIST_AUTO_NUM_WORKERS": str(cpus), **(env or {})}
         env_args: list[str] = []
@@ -57,8 +59,13 @@ class ContainerEnvironment:
             "2h",
         ]
         log.debug("Starting container: %s", " ".join(cmd))
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=DOCKER_RUN_TIMEOUT)
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=DOCKER_RUN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            self.cleanup()
+            raise
         if result.returncode != 0:
+            self.cleanup()
             raise RuntimeError(f"Failed to start container: {result.stderr.strip()}")
         self.container_id = result.stdout.strip()
 
@@ -210,11 +217,17 @@ class ContainerEnvironment:
         return image_ref
 
     def cleanup(self) -> None:
-        """Stop and remove the container."""
+        """Stop and remove the container (idempotent)."""
+        if getattr(self, "_cleaned", False):
+            return
+        self._cleaned = True
+        target = getattr(self, "container_id", "") or getattr(self, "_name", "")
+        if not target:
+            return
         for action in ("stop", "rm -f"):
             try:
                 subprocess.run(
-                    [self.executable, *action.split(), self.container_id],
+                    [self.executable, *action.split(), target],
                     capture_output=True,
                     timeout=30,
                 )

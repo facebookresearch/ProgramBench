@@ -328,30 +328,76 @@ def _evaluate_instance(
         )
         result = evaluator.run()
 
-        if existing_result is not None and not result.error_code:
-            wanted = set(all_test_branches)
-            new_branch_set = set(result.test_branches)
-            merged_branch_errors = {
-                b: e for b, e in existing_result.test_branch_errors.items() if b in wanted and b not in new_branch_set
-            }
-            merged_branch_errors.update(result.test_branch_errors)
-            old_warnings = [
-                w
-                for w in existing_result.warnings
-                if not any(f"branch {b}" in w or f"Branch {b}" in w for b in new_branch_set)
-            ]
-            result = EvaluationResult(
-                test_results=[
-                    t for t in existing_result.test_results if t.branch in wanted and t.branch not in new_branch_set
-                ]
-                + list(result.test_results),
-                log=existing_result.log + result.log,
-                solution_branch=result.solution_branch or existing_result.solution_branch,
-                test_branches=all_test_branches,
-                test_branch_errors=merged_branch_errors,
-                executable_hash=result.executable_hash,
-                warnings=old_warnings + result.warnings,
-            )
+        if existing_result is not None:
+            is_partial = set(branches_to_eval) < set(all_test_branches)
+            if result.error_code:
+                if is_partial:
+                    log.warning(
+                        "Incremental eval for %s failed (%s); preserving existing %s",
+                        instance_id,
+                        result.error_code,
+                        eval_json,
+                    )
+                    return InstanceEvalSummary.from_eval_result(instance_id, result)
+            else:
+                hashes_match = (
+                    existing_result.executable_hash is not None
+                    and result.executable_hash is not None
+                    and existing_result.executable_hash == result.executable_hash
+                )
+                if hashes_match:
+                    wanted = set(all_test_branches)
+                    new_branch_set = set(result.test_branches)
+                    merged_branch_errors = {
+                        b: e
+                        for b, e in existing_result.test_branch_errors.items()
+                        if b in wanted and b not in new_branch_set
+                    }
+                    merged_branch_errors.update(result.test_branch_errors)
+                    old_warnings = [
+                        w
+                        for w in existing_result.warnings
+                        if not any(f"branch {b}" in w or f"Branch {b}" in w for b in new_branch_set)
+                    ]
+                    result = EvaluationResult(
+                        test_results=[
+                            t
+                            for t in existing_result.test_results
+                            if t.branch in wanted and t.branch not in new_branch_set
+                        ]
+                        + list(result.test_results),
+                        log=existing_result.log + result.log,
+                        solution_branch=result.solution_branch or existing_result.solution_branch,
+                        test_branches=all_test_branches,
+                        test_branch_errors=merged_branch_errors,
+                        executable_hash=result.executable_hash,
+                        warnings=old_warnings + result.warnings,
+                    )
+                elif is_partial:
+                    log.warning(
+                        "Executable hash changed for %s (%s -> %s); re-evaluating all %d branches from scratch",
+                        instance_id,
+                        existing_result.executable_hash,
+                        result.executable_hash,
+                        len(all_test_branches),
+                    )
+                    full_evaluator = Evaluator(
+                        image_name=instance["image_name"],
+                        solution_branch="submission",
+                        submission_archive=submission_archive,
+                        blob_dir=get_blob_dir(instance_id),
+                        tests_branches=all_test_branches,
+                        remove_hashes=instance.get("eval_clean_hashes", []),
+                        image_tag=image_tag,
+                        tests_by_branch=all_tests_by_branch,
+                        ignored_tests=ignored,
+                        ignored_branches=ignored_branches,
+                        instance_id=instance_id,
+                        docker_cpus=docker_cpus,
+                        branch_workers=branch_workers,
+                        branch_retries=branch_retries,
+                    )
+                    result = full_evaluator.run()
 
         (target_dir / instance_id).mkdir(parents=True, exist_ok=True)
         eval_json.write_text(result.model_dump_json(indent=2))

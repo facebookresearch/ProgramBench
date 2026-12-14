@@ -20,6 +20,7 @@ Do not remove this notice.
 """
 
 import logging
+import os
 import shlex
 import subprocess
 import tempfile
@@ -425,7 +426,9 @@ class Evaluator:
         the same shape as ``_run_step``; on success the entry's ``output`` holds
         the file contents so ``from_existing`` replay keeps working.
         """
-        host_tmp = Path(tempfile.mkstemp(suffix=Path(container_path).suffix or ".out")[1])
+        fd, tmp_path = tempfile.mkstemp(suffix=Path(container_path).suffix or ".out")
+        os.close(fd)
+        host_tmp = Path(tmp_path)
         cmd_list = [env.executable, "cp", f"{env.container_id}:{container_path}", str(host_tmp)]
         cmd_str = " ".join(cmd_list)
         log.debug("Running step: %s", cmd_str)
@@ -752,6 +755,7 @@ class Evaluator:
                     raw_xml = self._get_xml_from_log(branch)
                 else:
                     raw_xml = self._run_test_branch(branch, image, attempt_log, serial_pytest=serial_retry)
+                parse_test_results(raw_xml, branch=branch)
             except EvalStepError as e:
                 local_log.extend(attempt_log)
                 if best_xml is not None:

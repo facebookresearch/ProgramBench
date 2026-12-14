@@ -48,7 +48,7 @@ class VerifyResult:
 
     @property
     def ok(self) -> bool:
-        return all(c.ok for c in self.checks)
+        return bool(self.checks) and all(c.ok for c in self.checks)
 
 
 def _close(a: object, b: object) -> bool:
@@ -62,12 +62,19 @@ def verify_tier0(submission_dir: Path) -> VerifyResult:
     """Per instance, recompute the per-test pass/fail from its eval.json and check it matches
     the submitted _stats/score.json (so the stored scores reflect the eval output, untampered)."""
     instances = benchmark_instances()
-    stored = json.loads((submission_dir / "_stats" / "score.json").read_text())
+    score_path = submission_dir / "_stats" / "score.json"
+    if not score_path.exists():
+        return VerifyResult(0, [Check("_stats/score.json", "missing", "present", False)])
+    stored = json.loads(score_path.read_text())
+    if not isinstance(stored, dict) or not stored:
+        return VerifyResult(0, [Check("_stats/score.json", "empty", "non-empty score map", False)])
     checks = []
     for iid, stored_map in sorted(stored.items()):
         eval_json = submission_dir / iid / f"{iid}.eval.json"
         if iid not in instances:
             checks.append(Check(iid, "in score.json", "not a benchmark instance", False))
+        elif not isinstance(stored_map, dict):
+            checks.append(Check(iid, type(stored_map).__name__, "dict of test results", False))
         elif not eval_json.exists():
             checks.append(Check(iid, f"{sum(stored_map.values())}/{len(stored_map)} pass", "no eval.json", False))
         else:
@@ -86,6 +93,10 @@ def verify_tier0(submission_dir: Path) -> VerifyResult:
 def verify_tier1(submission_dir: Path, *, workers: int = 1, filter_spec: str = "") -> VerifyResult:
     from programbench.eval.eval_batch import run_eval_batch
 
+    tier0 = verify_tier0(submission_dir)
+    if not tier0.ok:
+        return VerifyResult(1, tier0.checks)
+
     instances = benchmark_instances()
     sub_root = submission_dir
     submitted = score_run(sub_root, instances)
@@ -93,6 +104,8 @@ def verify_tier1(submission_dir: Path, *, workers: int = 1, filter_spec: str = "
     # Same regex semantics as the re-eval filter (instance_filters.filter_instances): only
     # resolve/download and re-eval the targeted instances, not every submitted tarball.
     targets = [iid for iid in submitted if not filter_spec or re.match(filter_spec, iid)]
+    if not targets:
+        return VerifyResult(1, [Check("targets", "0 matched", "at least 1 instance", False)])
 
     with tempfile.TemporaryDirectory() as tmp:
         run = Path(tmp)
