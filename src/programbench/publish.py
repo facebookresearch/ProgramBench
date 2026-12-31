@@ -18,6 +18,7 @@ The repo URL is never stored in ``submission.yaml`` — it defaults to the submi
 
 import shutil
 import subprocess
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,6 +30,8 @@ def _git(cwd: Path, *args: str) -> str:
 def _to_https(url: str) -> str:
     """A git remote (``git@host:owner/repo.git`` or ``https://…``) as a browsable https URL."""
     url = url.removesuffix(".git")
+    if (parsed := urllib.parse.urlparse(url)).scheme == "ssh":
+        return f"https://{parsed.hostname}{parsed.path}"
     if url.startswith("git@"):
         host, path = url[4:].split(":", 1)
         return f"https://{host}/{path}"
